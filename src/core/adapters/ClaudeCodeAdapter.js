@@ -1,6 +1,12 @@
 import path from 'node:path';
 
-import { isObject, readJson, writePrivateJson } from '../private-file.js';
+import {
+  isObject,
+  parseJsonObject,
+  readFileSnapshot,
+  restoreFileSnapshot,
+  writePrivateJson
+} from '../private-file.js';
 
 const CLAUDE_ENV_KEYS = [
   'ANTHROPIC_BASE_URL',
@@ -19,7 +25,8 @@ class ClaudeCodeAdapter {
   }
 
   async apply(profile) {
-    const settings = await readJson(this.settingsPath, {}, 'Claude Code settings.json');
+    const settingsSnapshot = await readFileSnapshot(this.settingsPath, '{}\n', 'Claude Code settings.json');
+    const settings = parseJsonObject(settingsSnapshot.content, 'Claude Code settings.json');
     const currentEnv = isObject(settings.env) ? { ...settings.env } : {};
 
     for (const key of CLAUDE_ENV_KEYS) {
@@ -37,9 +44,19 @@ class ClaudeCodeAdapter {
     }
 
     settings.env = currentEnv;
-    await writePrivateJson(this.settingsPath, settings);
+    const rollback = () => restoreFileSnapshot(this.settingsPath, settingsSnapshot);
+    try {
+      await writePrivateJson(this.settingsPath, settings);
+    } catch (error) {
+      try {
+        await rollback();
+      } catch {
+        throw new Error(`${error.message}；Claude Code 配置回滚失败`);
+      }
+      throw error;
+    }
 
-    return { files: this.getNativeFiles() };
+    return { files: this.getNativeFiles(), rollback };
   }
 }
 

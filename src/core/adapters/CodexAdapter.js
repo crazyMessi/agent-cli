@@ -1,21 +1,23 @@
 import TOML from '@iarna/toml';
 import path from 'node:path';
 
-import { isObject, readJson, writePrivateJson, writePrivateText } from '../private-file.js';
+import {
+  isObject,
+  parseJsonObject,
+  readFileSnapshot,
+  restoreFileSnapshot,
+  writePrivateJson,
+  writePrivateText
+} from '../private-file.js';
 
-async function readToml(filePath) {
+function parseToml(content) {
   try {
-    const { readFile } = await import('node:fs/promises');
-    const content = await readFile(filePath, 'utf8');
     const value = TOML.parse(content);
     if (!isObject(value)) {
       throw new Error('根节点必须是 TOML table');
     }
     return value;
   } catch (error) {
-    if (error.code === 'ENOENT') {
-      return {};
-    }
     throw new Error(`config.toml 不是有效 TOML: ${error.message}`);
   }
 }
@@ -35,7 +37,8 @@ class CodexAdapter {
   }
 
   async apply(profile) {
-    const config = await readToml(this.configPath);
+    const configSnapshot = await readFileSnapshot(this.configPath, '', 'Codex config.toml');
+    const config = parseToml(configSnapshot.content);
     const providers = isObject(config.model_providers) ? config.model_providers : {};
     const existingProvider = isObject(providers[profile.providerId])
       ? providers[profile.providerId]
@@ -65,15 +68,39 @@ class CodexAdapter {
       config.model = profile.model;
     }
 
-    await writePrivateText(this.configPath, TOML.stringify(config));
-
+    let authSnapshot;
+    let nextAuth;
     if (profile.keyStorage === 'authFile') {
-      const auth = await readJson(this.authPath, {}, 'Codex auth.json');
-      auth.OPENAI_API_KEY = profile.apiKey;
-      await writePrivateJson(this.authPath, auth);
+      authSnapshot = await readFileSnapshot(this.authPath, '{}\n', 'Codex auth.json');
+      const auth = parseJsonObject(authSnapshot.content, 'Codex auth.json');
+      nextAuth = { ...auth, OPENAI_API_KEY: profile.apiKey };
     }
 
-    return { files: this.getNativeFiles() };
+    const rollback = async () => {
+      const rollbackResults = await Promise.allSettled([
+        restoreFileSnapshot(this.configPath, configSnapshot),
+        ...(authSnapshot ? [restoreFileSnapshot(this.authPath, authSnapshot)] : [])
+      ]);
+      if (rollbackResults.some((result) => result.status === 'rejected')) {
+        throw new Error('部分 Codex 配置回滚失败');
+      }
+    };
+
+    try {
+      await writePrivateText(this.configPath, TOML.stringify(config));
+      if (authSnapshot) {
+        await writePrivateJson(this.authPath, nextAuth);
+      }
+    } catch (error) {
+      try {
+        await rollback();
+      } catch {
+        throw new Error(`${error.message}；部分 Codex 配置回滚失败`);
+      }
+      throw error;
+    }
+
+    return { files: this.getNativeFiles(), rollback };
   }
 }
 

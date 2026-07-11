@@ -1,8 +1,20 @@
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function parseJsonObject(content, label) {
+  try {
+    const value = JSON.parse(content);
+    if (!isObject(value)) {
+      throw new Error('根节点必须是 JSON 对象');
+    }
+    return value;
+  } catch (error) {
+    throw new Error(`${label} 不是有效 JSON: ${error.message}`);
+  }
 }
 
 async function pathExists(filePath) {
@@ -28,14 +40,18 @@ async function readJson(filePath, fallback, label = path.basename(filePath)) {
     throw new Error(`读取 ${label} 失败: ${error.message}`);
   }
 
+  return parseJsonObject(content, label);
+}
+
+async function readFileSnapshot(filePath, fallback, label = path.basename(filePath)) {
   try {
-    const value = JSON.parse(content);
-    if (!isObject(value)) {
-      throw new Error('根节点必须是 JSON 对象');
-    }
-    return value;
+    const [content, metadata] = await Promise.all([readFile(filePath, 'utf8'), stat(filePath)]);
+    return { exists: true, content, mode: metadata.mode & 0o777 };
   } catch (error) {
-    throw new Error(`${label} 不是有效 JSON: ${error.message}`);
+    if (error.code === 'ENOENT') {
+      return { exists: false, content: fallback, mode: null };
+    }
+    throw new Error(`读取 ${label} 失败: ${error.message}`);
   }
 }
 
@@ -67,4 +83,24 @@ async function writePrivateJson(filePath, value) {
   await writePrivateText(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-export { isObject, pathExists, readJson, writePrivateJson, writePrivateText };
+async function restoreFileSnapshot(filePath, snapshot) {
+  if (!snapshot.exists) {
+    await rm(filePath, { force: true });
+    return;
+  }
+  await writePrivateText(filePath, snapshot.content);
+  if (process.platform !== 'win32' && snapshot.mode !== null) {
+    await chmod(filePath, snapshot.mode);
+  }
+}
+
+export {
+  isObject,
+  parseJsonObject,
+  pathExists,
+  readFileSnapshot,
+  readJson,
+  restoreFileSnapshot,
+  writePrivateJson,
+  writePrivateText
+};

@@ -1,8 +1,15 @@
 import { applyEdits, modify, parse, printParseErrorCode } from 'jsonc-parser';
-import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { isObject, pathExists, readJson, writePrivateJson, writePrivateText } from '../private-file.js';
+import {
+  isObject,
+  parseJsonObject,
+  pathExists,
+  readFileSnapshot,
+  restoreFileSnapshot,
+  writePrivateJson,
+  writePrivateText
+} from '../private-file.js';
 
 const OPENCODE_SCHEMA = 'https://opencode.ai/config.json';
 
@@ -28,6 +35,10 @@ function parseJsonc(source, label) {
     throw new Error(`${label} 的根节点必须是 JSON 对象`);
   }
   return value;
+}
+
+function stringArray(value) {
+  return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : [];
 }
 
 class OpenCodeAdapter {
@@ -72,12 +83,17 @@ class OpenCodeAdapter {
 
   async apply(profile) {
     const configPath = await this.getConfigPath();
-    let source = await this.#readConfigSource(configPath);
+    const configSnapshot = await readFileSnapshot(configPath, '{}\n', 'OpenCode config');
+    let source = configSnapshot.content;
     const currentConfig = parseJsonc(source, 'OpenCode config');
     const currentProvider = isObject(currentConfig.provider)
       && isObject(currentConfig.provider[profile.providerId])
       ? currentConfig.provider[profile.providerId]
       : {};
+    const modelFilters = {
+      whitelist: stringArray(currentProvider.whitelist),
+      blacklist: stringArray(currentProvider.blacklist)
+    };
 
     if (!currentConfig.$schema) {
       source = applyModification(source, ['$schema'], OPENCODE_SCHEMA);
@@ -95,6 +111,7 @@ class OpenCodeAdapter {
       source = applyModification(source, ['provider', profile.providerId, 'options', 'apiKey'], undefined);
     }
 
+    const modelsToWrite = new Map(profile.models.map((model) => [model.id, model]));
     if (profile.model) {
       const providerPrefix = `${profile.providerId}/`;
       const modelId = profile.model.startsWith(providerPrefix)
@@ -104,41 +121,62 @@ class OpenCodeAdapter {
       source = applyModification(source, ['model'], selectedModel);
 
       if (modelId) {
-        const existingModel = isObject(currentProvider.models) && isObject(currentProvider.models[modelId])
-          ? currentProvider.models[modelId]
-          : {};
-        source = applyModification(source, ['provider', profile.providerId, 'models', modelId], {
-          ...existingModel,
-          name: existingModel.name || modelId
-        });
+        modelsToWrite.set(modelId, modelsToWrite.get(modelId) || { id: modelId, name: modelId });
       }
     }
 
-    await writePrivateText(configPath, source.endsWith('\n') ? source : `${source}\n`);
+    for (const model of modelsToWrite.values()) {
+      const existingModel = isObject(currentProvider.models) && isObject(currentProvider.models[model.id])
+        ? currentProvider.models[model.id]
+        : {};
+      const existingName = typeof existingModel.name === 'string' ? existingModel.name : '';
+      source = applyModification(source, ['provider', profile.providerId, 'models', model.id], {
+        ...existingModel,
+        name: existingName && existingName !== model.id ? existingName : model.name || model.id
+      });
+    }
 
+    let authSnapshot;
+    let nextAuth;
     if (profile.keyStorage === 'authFile') {
-      const auth = await readJson(this.authPath, {}, 'OpenCode auth.json');
+      authSnapshot = await readFileSnapshot(this.authPath, '{}\n', 'OpenCode auth.json');
+      const auth = parseJsonObject(authSnapshot.content, 'OpenCode auth.json');
       const existing = isObject(auth[profile.providerId]) ? auth[profile.providerId] : {};
-      auth[profile.providerId] = {
-        type: 'api',
-        key: profile.apiKey,
-        ...(isObject(existing.metadata) ? { metadata: existing.metadata } : {})
+      nextAuth = {
+        ...auth,
+        [profile.providerId]: {
+          type: 'api',
+          key: profile.apiKey,
+          ...(isObject(existing.metadata) ? { metadata: existing.metadata } : {})
+        }
       };
-      await writePrivateJson(this.authPath, auth);
     }
 
-    return { files: await this.getNativeFiles() };
-  }
-
-  async #readConfigSource(configPath) {
-    try {
-      return await readFile(configPath, 'utf8');
-    } catch (error) {
-      if (error.code === 'ENOENT') {
-        return '{}\n';
+    const rollback = async () => {
+      const rollbackResults = await Promise.allSettled([
+        restoreFileSnapshot(configPath, configSnapshot),
+        ...(authSnapshot ? [restoreFileSnapshot(this.authPath, authSnapshot)] : [])
+      ]);
+      if (rollbackResults.some((result) => result.status === 'rejected')) {
+        throw new Error('部分 OpenCode 配置回滚失败');
       }
-      throw new Error(`读取 OpenCode config 失败: ${error.message}`);
+    };
+
+    try {
+      await writePrivateText(configPath, source.endsWith('\n') ? source : `${source}\n`);
+      if (authSnapshot) {
+        await writePrivateJson(this.authPath, nextAuth);
+      }
+    } catch (error) {
+      try {
+        await rollback();
+      } catch {
+        throw new Error(`${error.message}；部分 OpenCode 配置回滚失败`);
+      }
+      throw error;
     }
+
+    return { files: await this.getNativeFiles(), modelFilters, rollback };
   }
 }
 

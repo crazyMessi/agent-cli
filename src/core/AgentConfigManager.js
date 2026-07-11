@@ -3,6 +3,7 @@ import os from 'node:os';
 import ClaudeCodeAdapter from './adapters/ClaudeCodeAdapter.js';
 import CodexAdapter from './adapters/CodexAdapter.js';
 import OpenCodeAdapter from './adapters/OpenCodeAdapter.js';
+import OpenAICompatibleModelCatalog from './OpenAICompatibleModelCatalog.js';
 import ProfileStore, { TOOL_NAMES } from './ProfileStore.js';
 
 function assertNonEmptyString(value, label) {
@@ -28,6 +29,43 @@ function normalizeOptionalString(value, label, fallback = '') {
     throw new Error(`${label}必须是字符串`);
   }
   return value.trim() || fallback;
+}
+
+function normalizeOpenCodeModels(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) {
+    throw new Error('OpenCode 模型列表必须是数组');
+  }
+
+  const models = new Map();
+  for (const entry of value) {
+    const rawModel = typeof entry === 'string' ? { id: entry } : entry;
+    if (rawModel === null || typeof rawModel !== 'object' || Array.isArray(rawModel)) {
+      throw new Error('OpenCode 模型必须是字符串或对象');
+    }
+    assertNonEmptyString(rawModel.id, 'OpenCode 模型 ID');
+    const id = rawModel.id.trim();
+    if (!models.has(id)) {
+      models.set(id, {
+        id,
+        name: normalizeOptionalString(rawModel.name, 'OpenCode 模型名称', id)
+      });
+    }
+  }
+  return [...models.values()];
+}
+
+function mergeOpenCodeModels(...modelLists) {
+  const models = new Map();
+  for (const modelList of modelLists) {
+    for (const model of normalizeOpenCodeModels(modelList)) {
+      const existing = models.get(model.id);
+      if (!existing || (existing.name === existing.id && model.name !== model.id)) {
+        models.set(model.id, model);
+      }
+    }
+  }
+  return [...models.values()];
 }
 
 function normalizeProfile(tool, profile) {
@@ -76,6 +114,7 @@ function normalizeProfile(tool, profile) {
       throw new Error('OpenCode 的 keyStorage 必须是 config 或 authFile');
     }
     normalized.npm = normalizeOptionalString(normalized.npm, 'OpenCode npm provider', '@ai-sdk/openai-compatible');
+    normalized.models = normalizeOpenCodeModels(normalized.models);
     assertNonEmptyString(normalized.apiKey, 'API Key');
   }
 
@@ -83,8 +122,9 @@ function normalizeProfile(tool, profile) {
 }
 
 class AgentConfigManager {
-  constructor({ homeDir = os.homedir(), store, adapters } = {}) {
+  constructor({ homeDir = os.homedir(), store, adapters, modelCatalog = new OpenAICompatibleModelCatalog() } = {}) {
     this.store = store || new ProfileStore({ homeDir });
+    this.modelCatalog = modelCatalog;
     this.adapters = adapters || {
       claude: new ClaudeCodeAdapter({ homeDir }),
       codex: new CodexAdapter({ homeDir }),
@@ -119,6 +159,29 @@ class AgentConfigManager {
     return this.store.getActive(tool);
   }
 
+  async syncOpenCodeModels(name) {
+    const profile = await this.store.get('opencode', name);
+    if (!profile) {
+      throw new Error(`找不到 opencode 配置 “${name}”`);
+    }
+
+    const normalizedProfile = normalizeProfile('opencode', profile);
+    const discoveredModels = normalizeOpenCodeModels(await this.modelCatalog.discover(normalizedProfile));
+    const models = mergeOpenCodeModels(normalizedProfile.models, discoveredModels);
+    const updatedProfile = { ...normalizedProfile, models };
+    const documentBeforeSync = await this.store.getDocument();
+
+    const { rollback, ...result } = await this.adapters.opencode.apply(updatedProfile);
+    await this.#persistAppliedProfile('opencode', name, updatedProfile, documentBeforeSync, rollback);
+    return {
+      name,
+      profile: updatedProfile,
+      models,
+      discoveredCount: discoveredModels.length,
+      ...result
+    };
+  }
+
   async apply(tool, name) {
     this.#assertTool(tool);
     const profile = await this.store.get(tool, name);
@@ -134,9 +197,9 @@ class AgentConfigManager {
     // Raw JSON edits bypass upsert(), so validate and normalize again before
     // any adapter is allowed to touch a native configuration file.
     const normalizedProfile = normalizeProfile(tool, profile);
-    const result = await adapter.apply(normalizedProfile);
-    await this.store.upsert(tool, name, normalizedProfile);
-    await this.store.activate(tool, name);
+    const documentBeforeApply = await this.store.getDocument();
+    const { rollback, ...result } = await adapter.apply(normalizedProfile);
+    await this.#persistAppliedProfile(tool, name, normalizedProfile, documentBeforeApply, rollback);
     return { name, profile: normalizedProfile, ...result };
   }
 
@@ -152,6 +215,22 @@ class AgentConfigManager {
   #assertTool(tool) {
     if (!TOOL_NAMES.has(tool)) {
       throw new Error(`不支持的工具: ${tool}`);
+    }
+  }
+
+  async #persistAppliedProfile(tool, name, profile, documentBeforeApply, rollback) {
+    try {
+      await this.store.upsert(tool, name, profile);
+      await this.store.activate(tool, name);
+    } catch (error) {
+      const rollbackResults = await Promise.allSettled([
+        ...(typeof rollback === 'function' ? [rollback()] : []),
+        this.store.replaceDocument(documentBeforeApply)
+      ]);
+      if (rollbackResults.some((result) => result.status === 'rejected')) {
+        throw new Error(`${error.message}；部分配置回滚失败`);
+      }
+      throw error;
     }
   }
 }

@@ -45,6 +45,16 @@ function validUrl(value) {
   }
 }
 
+function safeUrlDisplay(value) {
+  if (typeof value !== 'string') return '无效 URL';
+  try {
+    const url = new URL(value);
+    return `${url.protocol}//${url.host}${url.pathname}`;
+  } catch {
+    return '无效 URL';
+  }
+}
+
 function requiredInput(value, message) {
   return typeof value === 'string' && value.trim() ? true : message;
 }
@@ -70,15 +80,19 @@ class AgentCliApp {
 
   register(program) {
     for (const [tool, detail] of Object.entries(TOOL_DETAILS)) {
-      program
+      const command = program
         .command(tool)
         .description(detail.description)
         .option('-l, --list', '列出保存的 profiles')
         .option('-a, --add', '交互式新增 profile')
         .option('--apply <name>', '应用指定 profile 到原生配置')
         .option('--edit-json', '交互编辑 agent-cli profiles.json')
-        .option('--edit-native', '交互编辑原生配置文件')
-        .action(async (options) => this.runTool(tool, options));
+        .option('--edit-native', '交互编辑原生配置文件');
+
+      if (tool === 'opencode') {
+        command.option('--sync-models <name>', '从供应商的 /models 同步模型到 OpenCode');
+      }
+      command.action(async (options) => this.runTool(tool, options));
     }
 
     program
@@ -136,6 +150,7 @@ class AgentCliApp {
   async runTool(tool, options) {
     if (options.list) return this.showProfiles(tool);
     if (options.add) return this.addProfile(tool);
+    if (tool === 'opencode' && options.syncModels) return this.syncOpenCodeModels(options.syncModels);
     if (options.apply) return this.applyProfile(tool, options.apply);
     if (options.editJson) return this.editProfilesJson();
     if (options.editNative) return this.editNativeConfig(tool);
@@ -145,27 +160,34 @@ class AgentCliApp {
   async showToolMenu(tool) {
     const detail = TOOL_DETAILS[tool];
     while (true) {
+      const choices = [
+        { name: '➕ 新增或保存 profile', value: 'add' },
+        { name: '🔄 应用 profile 到原生配置', value: 'apply' }
+      ];
+      if (tool === 'opencode') {
+        choices.push({ name: '↻ 从供应商同步模型列表', value: 'sync-models' });
+      }
+      choices.push(
+        { name: '📋 查看 profiles', value: 'list' },
+        new inquirer.Separator(),
+        { name: '📝 编辑 agent-cli profiles.json', value: 'edit-json' },
+        { name: '🛠 编辑原生配置文件', value: 'edit-native' },
+        new inquirer.Separator(),
+        { name: '← 返回', value: 'back' }
+      );
       const { choice } = await inquirer.prompt([
         {
           type: 'list',
           name: 'choice',
           message: `${detail.icon} ${detail.title} 配置管理：`,
-          choices: [
-            { name: '➕ 新增或保存 profile', value: 'add' },
-            { name: '🔄 应用 profile 到原生配置', value: 'apply' },
-            { name: '📋 查看 profiles', value: 'list' },
-            new inquirer.Separator(),
-            { name: '📝 编辑 agent-cli profiles.json', value: 'edit-json' },
-            { name: '🛠 编辑原生配置文件', value: 'edit-native' },
-            new inquirer.Separator(),
-            { name: '← 返回', value: 'back' }
-          ]
+          choices
         }
       ]);
 
       if (choice === 'back') return;
       if (choice === 'add') await this.addProfile(tool);
       if (choice === 'apply') await this.chooseAndApply(tool);
+      if (choice === 'sync-models') await this.chooseAndSyncOpenCodeModels();
       if (choice === 'list') {
         await this.showProfiles(tool);
         await waitForEnter();
@@ -292,10 +314,56 @@ class AgentCliApp {
     const { name } = await inquirer.prompt([
       {
         type: 'list', name: 'name', message: '选择要应用的 profile：',
-        choices: profiles.map((item) => ({ name: `${item.name} — ${item.profile.baseUrl}`, value: item.name }))
+        choices: profiles.map((item) => ({ name: `${item.name} — ${safeUrlDisplay(item.profile.baseUrl)}`, value: item.name }))
       }
     ]);
     await this.applyProfile(tool, name);
+  }
+
+  async chooseAndSyncOpenCodeModels() {
+    const profiles = await this.manager.list('opencode');
+    if (profiles.length === 0) {
+      console.log(chalk.yellow('还没有保存的 OpenCode profile，请先新增一个。'));
+      return;
+    }
+    const { name } = await inquirer.prompt([
+      {
+        type: 'list', name: 'name', message: '选择要同步模型的 OpenCode profile：',
+        choices: profiles.map((item) => ({ name: item.name, value: item.name }))
+      }
+    ]);
+    await this.syncOpenCodeModels(name);
+  }
+
+  async syncOpenCodeModels(name) {
+    const profile = (await this.manager.list('opencode')).find((item) => item.name === name)?.profile;
+    if (!profile) throw new Error(`找不到 OpenCode profile “${name}”`);
+
+    const files = await this.manager.getNativeFiles('opencode');
+    console.log(chalk.yellow(`\n将同步 OpenCode profile “${name}” 的模型，并写入：`));
+    console.log(chalk.gray(`  • ${this.manager.profilesPath}`));
+    files.forEach((file) => console.log(chalk.gray(`  • ${file.path}`)));
+    const { approve } = await inquirer.prompt([
+      { type: 'confirm', name: 'approve', message: '确认同步并应用到 OpenCode？', default: true }
+    ]);
+    if (!approve) {
+      console.log(chalk.yellow('已取消。'));
+      return;
+    }
+
+    const result = await this.manager.syncOpenCodeModels(name);
+    console.log(chalk.green(`✅ 已同步 ${result.discoveredCount} 个模型；OpenCode 当前可用 ${result.models.length} 个模型。`));
+    if (result.profile.model) {
+      console.log(chalk.gray(`   默认模型保持为：${result.profile.model}`));
+    } else {
+      console.log(chalk.gray('   未设置默认模型；请在 OpenCode 中用 /models 选择。'));
+    }
+    if (result.modelFilters.whitelist.length > 0) {
+      console.log(chalk.yellow(`   注意：现有 whitelist 含 ${result.modelFilters.whitelist.length} 项，未列出的模型可能仍被隐藏。`));
+    }
+    if (result.modelFilters.blacklist.length > 0) {
+      console.log(chalk.yellow(`   注意：现有 blacklist 含 ${result.modelFilters.blacklist.length} 项，部分模型可能仍被隐藏。`));
+    }
   }
 
   async applyProfile(tool, name, { confirmed = false } = {}) {
@@ -317,7 +385,7 @@ class AgentCliApp {
 
     await this.manager.apply(tool, name);
     console.log(chalk.green(`✅ 已应用 ${TOOL_DETAILS[tool].title} profile “${name}”`));
-    console.log(chalk.gray(`   Base URL: ${profile.baseUrl}`));
+    console.log(chalk.gray(`   Base URL: ${safeUrlDisplay(profile.baseUrl)}`));
     console.log(chalk.gray(`   ${credentialSummary(profile)}`));
   }
 
@@ -333,9 +401,10 @@ class AgentCliApp {
     for (const { name, profile } of profiles) {
       const activeMark = active?.name === name ? chalk.green(' ★ 当前') : '';
       console.log(`${chalk.white.bold(name)}${activeMark}`);
-      console.log(chalk.gray(`  Base URL: ${profile.baseUrl}`));
+      console.log(chalk.gray(`  Base URL: ${safeUrlDisplay(profile.baseUrl)}`));
       console.log(chalk.gray(`  ${credentialSummary(profile)}`));
       if (profile.model) console.log(chalk.gray(`  Model: ${profile.model}`));
+      if (profile.models?.length) console.log(chalk.gray(`  Models: ${profile.models.length}`));
       if (profile.providerId) console.log(chalk.gray(`  Provider: ${profile.providerId}`));
     }
   }
@@ -349,7 +418,7 @@ class AgentCliApp {
         continue;
       }
       console.log(chalk.white(`${detail.icon} ${detail.title}: ${active.name}`));
-      console.log(chalk.gray(`   ${active.profile.baseUrl} · ${credentialSummary(active.profile)}`));
+      console.log(chalk.gray(`   ${safeUrlDisplay(active.profile.baseUrl)} · ${credentialSummary(active.profile)}`));
     }
   }
 

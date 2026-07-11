@@ -46,6 +46,10 @@ class ProfileStore {
     return clone(await this.#readDocument());
   }
 
+  async replaceDocument(document) {
+    await this.#writeDocument(clone(document));
+  }
+
   async ensure() {
     try {
       await readFile(this.configPath, 'utf8');

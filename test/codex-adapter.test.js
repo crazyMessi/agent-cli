@@ -7,6 +7,7 @@ import test from 'node:test';
 import TOML from '@iarna/toml';
 
 import AgentConfigManager from '../src/core/AgentConfigManager.js';
+import CodexAdapter from '../src/core/adapters/CodexAdapter.js';
 
 test('applying a Codex auth-file profile preserves unrelated TOML providers and auth fields', async (t) => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'agent-cli-codex-'));
@@ -79,4 +80,60 @@ test('a Codex environment profile keeps auth.json untouched and writes requires_
   assert.deepEqual(JSON.parse(await readFile(path.join(codexDir, 'auth.json'), 'utf8')), {
     OPENAI_API_KEY: 'keep-this-key'
   });
+});
+
+test('a failed profile activation rolls Codex config and auth back to their original contents', async (t) => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'agent-cli-codex-rollback-'));
+  t.after(() => rm(homeDir, { recursive: true, force: true }));
+
+  const codexDir = path.join(homeDir, '.codex');
+  await mkdir(codexDir, { recursive: true });
+  const configPath = path.join(codexDir, 'config.toml');
+  const authPath = path.join(codexDir, 'auth.json');
+  const originalConfig = 'model = "existing"\n';
+  const originalAuth = '{\n  "OPENAI_API_KEY": "old-key"\n}\n';
+  await writeFile(configPath, originalConfig);
+  await writeFile(authPath, originalAuth);
+
+  const originalDocument = {
+    schemaVersion: 1,
+    profiles: {
+      claude: {},
+      codex: {
+        gateway: {
+          baseUrl: 'https://codex.example.test/v1',
+          apiKey: 'new-key',
+          providerId: 'gateway',
+          providerName: 'Gateway',
+          keyStorage: 'authFile'
+        }
+      },
+      opencode: {}
+    },
+    active: { claude: null, codex: null, opencode: null }
+  };
+  let document = structuredClone(originalDocument);
+  const store = {
+    get: async (_tool, name) => structuredClone(document.profiles.codex[name] || null),
+    getDocument: async () => structuredClone(document),
+    upsert: async (_tool, name, profile) => {
+      document.profiles.codex[name] = structuredClone(profile);
+    },
+    activate: async () => {
+      throw new Error('profile activation failed');
+    },
+    replaceDocument: async (snapshot) => {
+      document = structuredClone(snapshot);
+    }
+  };
+  const manager = new AgentConfigManager({
+    store,
+    adapters: { codex: new CodexAdapter({ homeDir }) }
+  });
+
+  await assert.rejects(manager.apply('codex', 'gateway'), /profile activation failed/);
+
+  assert.equal(await readFile(configPath, 'utf8'), originalConfig);
+  assert.equal(await readFile(authPath, 'utf8'), originalAuth);
+  assert.deepEqual(document, originalDocument);
 });

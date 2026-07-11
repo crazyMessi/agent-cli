@@ -24,3 +24,9 @@ test('each tool command exposes profile JSON editing and native-config editing r
     assert.match(stdout, /--edit-native/);
   }
 });
+
+test('the OpenCode command exposes an on-demand model sync route', async () => {
+  const { stdout } = await execFileAsync(process.execPath, [binPath, 'opencode', '--help']);
+
+  assert.match(stdout, /--sync-models <name>/);
+});
