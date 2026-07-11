@@ -76,3 +76,26 @@ test('an OpenCode config profile stores its key in provider options without crea
     { code: 'ENOENT' }
   );
 });
+
+test('an OpenCode custom provider keeps slash-containing model IDs under its own provider ID', async (t) => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'agent-cli-opencode-model-id-'));
+  t.after(() => rm(homeDir, { recursive: true, force: true }));
+
+  const manager = new AgentConfigManager({ homeDir });
+  await manager.upsert('opencode', 'gateway', {
+    baseUrl: 'https://opencode.example.test/v1',
+    apiKey: 'config-key',
+    providerId: 'team',
+    providerName: 'Team',
+    model: 'google/gemma-3n-e4b',
+    keyStorage: 'config'
+  });
+  await manager.apply('opencode', 'gateway');
+
+  const configPath = path.join(homeDir, '.config', 'opencode', 'opencode.jsonc');
+  const config = parse(await readFile(configPath, 'utf8'));
+  assert.equal(config.model, 'team/google/gemma-3n-e4b');
+  assert.deepEqual(config.provider.team.models['google/gemma-3n-e4b'], {
+    name: 'google/gemma-3n-e4b'
+  });
+});

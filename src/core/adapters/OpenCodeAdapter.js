@@ -96,13 +96,14 @@ class OpenCodeAdapter {
     }
 
     if (profile.model) {
-      const selectedModel = profile.model.includes('/')
-        ? profile.model
-        : `${profile.providerId}/${profile.model}`;
+      const providerPrefix = `${profile.providerId}/`;
+      const modelId = profile.model.startsWith(providerPrefix)
+        ? profile.model.slice(providerPrefix.length)
+        : profile.model;
+      const selectedModel = `${providerPrefix}${modelId}`;
       source = applyModification(source, ['model'], selectedModel);
 
-      const [modelProviderId, modelId] = selectedModel.split('/', 2);
-      if (modelProviderId === profile.providerId && modelId) {
+      if (modelId) {
         const existingModel = isObject(currentProvider.models) && isObject(currentProvider.models[modelId])
           ? currentProvider.models[modelId]
           : {};

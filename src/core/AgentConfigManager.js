@@ -135,6 +135,7 @@ class AgentConfigManager {
     // any adapter is allowed to touch a native configuration file.
     const normalizedProfile = normalizeProfile(tool, profile);
     const result = await adapter.apply(normalizedProfile);
+    await this.store.upsert(tool, name, normalizedProfile);
     await this.store.activate(tool, name);
     return { name, profile: normalizedProfile, ...result };
   }
