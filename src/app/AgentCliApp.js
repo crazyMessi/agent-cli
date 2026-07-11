@@ -45,6 +45,10 @@ function validUrl(value) {
   }
 }
 
+function requiredInput(value, message) {
+  return typeof value === 'string' && value.trim() ? true : message;
+}
+
 function slugify(value) {
   const slug = value
     .trim()
@@ -179,7 +183,7 @@ class AgentCliApp {
     const common = await inquirer.prompt([
       {
         type: 'input', name: 'name', message: 'Profile 名称：',
-        validate: (input) => input.trim() || '名称不能为空'
+        validate: (input) => requiredInput(input, '名称不能为空')
       },
       {
         type: 'input', name: 'baseUrl', message: 'Base URL：',
@@ -219,11 +223,11 @@ class AgentCliApp {
     const base = await inquirer.prompt([
       {
         type: 'input', name: 'providerId', message: 'Provider ID：', default: slugify(profileName),
-        validate: (input) => input.trim() || 'Provider ID 不能为空'
+        validate: (input) => requiredInput(input, 'Provider ID 不能为空')
       },
       {
         type: 'input', name: 'providerName', message: 'Provider 显示名称：', default: profileName,
-        validate: (input) => input.trim() || 'Provider 名称不能为空'
+        validate: (input) => requiredInput(input, 'Provider 名称不能为空')
       },
       { type: 'input', name: 'model', message: '模型 ID（可选，留空则保留原生配置）：', default: tool === 'codex' ? 'gpt-5-codex' : '' }
     ]);
@@ -242,7 +246,7 @@ class AgentCliApp {
         const { envKey } = await inquirer.prompt([
           {
             type: 'input', name: 'envKey', message: '环境变量名：', default: 'OPENAI_API_KEY',
-            validate: (input) => input.trim() || '环境变量名不能为空'
+            validate: (input) => requiredInput(input, '环境变量名不能为空')
           }
         ]);
         return { ...base, ...storage, envKey };
@@ -273,7 +277,7 @@ class AgentCliApp {
     const { apiKey } = await inquirer.prompt([
       {
         type: 'password', name: 'apiKey', mask: '*', message: 'API Key / Token：',
-        validate: (input) => input || 'API Key / Token 不能为空'
+        validate: (input) => requiredInput(input, 'API Key / Token 不能为空')
       }
     ]);
     return apiKey;
