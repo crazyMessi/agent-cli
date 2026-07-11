@@ -1,0 +1,364 @@
+import chalk from 'chalk';
+import inquirer from 'inquirer';
+
+import AgentConfigManager from '../core/AgentConfigManager.js';
+import EditorLauncher from '../utils/EditorLauncher.js';
+
+const TOOL_DETAILS = {
+  claude: {
+    title: 'Claude Code',
+    icon: '🤖',
+    description: '管理 ANTHROPIC_BASE_URL 与认证凭据'
+  },
+  codex: {
+    title: 'Codex',
+    icon: '💻',
+    description: '管理 model provider、Base URL 与 API Key'
+  },
+  opencode: {
+    title: 'OpenCode',
+    icon: '🔧',
+    description: '管理 provider、Base URL 与 API Key'
+  }
+};
+
+function profileMask(value) {
+  if (!value) return '未设置';
+  if (value.length <= 8) return '********';
+  return `${value.slice(0, 4)}…${value.slice(-4)}`;
+}
+
+function validUrl(value) {
+  try {
+    new URL(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function slugify(value) {
+  const slug = value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || 'custom-provider';
+}
+
+async function waitForEnter() {
+  await inquirer.prompt([{ type: 'input', name: 'continue', message: '按 Enter 继续' }]);
+}
+
+class AgentCliApp {
+  constructor({ manager = new AgentConfigManager(), editor = new EditorLauncher() } = {}) {
+    this.manager = manager;
+    this.editor = editor;
+  }
+
+  register(program) {
+    for (const [tool, detail] of Object.entries(TOOL_DETAILS)) {
+      program
+        .command(tool)
+        .description(detail.description)
+        .option('-l, --list', '列出保存的 profiles')
+        .option('-a, --add', '交互式新增 profile')
+        .option('--apply <name>', '应用指定 profile 到原生配置')
+        .option('--edit-json', '交互编辑 agent-cli profiles.json')
+        .option('--edit-native', '交互编辑原生配置文件')
+        .action(async (options) => this.runTool(tool, options));
+    }
+
+    program
+      .command('status')
+      .description('查看三个工具当前激活的 profile')
+      .action(async () => this.showStatus());
+
+    program
+      .command('profiles')
+      .description('管理 agent-cli 的 profiles.json')
+      .option('--edit-json', '交互编辑 profiles.json')
+      .action(async (options) => {
+        if (options.editJson) {
+          await this.editProfilesJson();
+          return;
+        }
+        console.log(chalk.cyan(this.manager.profilesPath));
+      });
+  }
+
+  async showMainMenu() {
+    while (true) {
+      const { choice } = await inquirer.prompt([
+        {
+          type: 'list',
+          name: 'choice',
+          message: 'Agent CLI — 选择要管理的工具：',
+          choices: [
+            ...Object.entries(TOOL_DETAILS).map(([tool, detail]) => ({
+              name: `${detail.icon} ${detail.title} — ${detail.description}`,
+              value: tool
+            })),
+            new inquirer.Separator(),
+            { name: '📊 查看当前状态', value: 'status' },
+            { name: '📝 编辑 agent-cli profiles.json', value: 'profiles' },
+            { name: '🚪 退出', value: 'exit' }
+          ]
+        }
+      ]);
+
+      if (choice === 'exit') return;
+      if (choice === 'status') {
+        await this.showStatus();
+        await waitForEnter();
+        continue;
+      }
+      if (choice === 'profiles') {
+        await this.editProfilesJson();
+        continue;
+      }
+      await this.showToolMenu(choice);
+    }
+  }
+
+  async runTool(tool, options) {
+    if (options.list) return this.showProfiles(tool);
+    if (options.add) return this.addProfile(tool);
+    if (options.apply) return this.applyProfile(tool, options.apply);
+    if (options.editJson) return this.editProfilesJson();
+    if (options.editNative) return this.editNativeConfig(tool);
+    return this.showToolMenu(tool);
+  }
+
+  async showToolMenu(tool) {
+    const detail = TOOL_DETAILS[tool];
+    while (true) {
+      const { choice } = await inquirer.prompt([
+        {
+          type: 'list',
+          name: 'choice',
+          message: `${detail.icon} ${detail.title} 配置管理：`,
+          choices: [
+            { name: '➕ 新增或保存 profile', value: 'add' },
+            { name: '🔄 应用 profile 到原生配置', value: 'apply' },
+            { name: '📋 查看 profiles', value: 'list' },
+            new inquirer.Separator(),
+            { name: '📝 编辑 agent-cli profiles.json', value: 'edit-json' },
+            { name: '🛠 编辑原生配置文件', value: 'edit-native' },
+            new inquirer.Separator(),
+            { name: '← 返回', value: 'back' }
+          ]
+        }
+      ]);
+
+      if (choice === 'back') return;
+      if (choice === 'add') await this.addProfile(tool);
+      if (choice === 'apply') await this.chooseAndApply(tool);
+      if (choice === 'list') {
+        await this.showProfiles(tool);
+        await waitForEnter();
+      }
+      if (choice === 'edit-json') await this.editProfilesJson();
+      if (choice === 'edit-native') await this.editNativeConfig(tool);
+    }
+  }
+
+  async addProfile(tool) {
+    const detail = TOOL_DETAILS[tool];
+    console.log(chalk.cyan.bold(`\n${detail.icon} 新增 ${detail.title} profile`));
+    console.log(chalk.gray('凭据只会显示为掩码；保存的 profiles.json 权限会限制为当前用户。'));
+
+    const common = await inquirer.prompt([
+      {
+        type: 'input', name: 'name', message: 'Profile 名称：',
+        validate: (input) => input.trim() || '名称不能为空'
+      },
+      {
+        type: 'input', name: 'baseUrl', message: 'Base URL：',
+        validate: (input) => validUrl(input.trim()) || '请输入有效 URL（例如 https://api.example.com/v1）'
+      },
+      {
+        type: 'password', name: 'apiKey', mask: '*', message: 'API Key / Token：',
+        validate: (input) => input || 'API Key / Token 不能为空'
+      }
+    ]);
+
+    const toolConfig = await this.#collectToolConfig(tool, common.name);
+    const name = common.name.trim();
+    await this.manager.upsert(tool, name, {
+      baseUrl: common.baseUrl.trim(),
+      apiKey: common.apiKey,
+      ...toolConfig
+    });
+    console.log(chalk.green(`✅ 已保存 ${detail.title} profile “${name}”`));
+
+    const { applyNow } = await inquirer.prompt([
+      { type: 'confirm', name: 'applyNow', message: '现在写入原生配置吗？', default: false }
+    ]);
+    if (applyNow) await this.applyProfile(tool, name, { confirmed: true });
+  }
+
+  async #collectToolConfig(tool, profileName) {
+    if (tool === 'claude') {
+      return inquirer.prompt([
+        {
+          type: 'list', name: 'authType', message: '认证头类型：',
+          choices: [
+            { name: 'Bearer / Authorization（ANTHROPIC_AUTH_TOKEN）', value: 'authToken' },
+            { name: 'x-api-key（ANTHROPIC_API_KEY）', value: 'apiKey' }
+          ]
+        },
+        { type: 'input', name: 'model', message: '模型（可选，留空则不设置 ANTHROPIC_MODEL）：' }
+      ]);
+    }
+
+    const base = await inquirer.prompt([
+      {
+        type: 'input', name: 'providerId', message: 'Provider ID：', default: slugify(profileName),
+        validate: (input) => input.trim() || 'Provider ID 不能为空'
+      },
+      {
+        type: 'input', name: 'providerName', message: 'Provider 显示名称：', default: profileName,
+        validate: (input) => input.trim() || 'Provider 名称不能为空'
+      },
+      { type: 'input', name: 'model', message: '模型 ID（可选）：', default: tool === 'codex' ? 'gpt-5-codex' : '' }
+    ]);
+
+    if (tool === 'codex') {
+      const storage = await inquirer.prompt([
+        {
+          type: 'list', name: 'keyStorage', message: 'Codex 如何获取 API Key：',
+          choices: [
+            { name: '写入 ~/.codex/auth.json（默认）', value: 'authFile' },
+            { name: '仅引用环境变量', value: 'environment' }
+          ]
+        }
+      ]);
+      if (storage.keyStorage === 'environment') {
+        const { envKey } = await inquirer.prompt([
+          {
+            type: 'input', name: 'envKey', message: '环境变量名：', default: 'OPENAI_API_KEY',
+            validate: (input) => input.trim() || '环境变量名不能为空'
+          }
+        ]);
+        return { ...base, ...storage, envKey };
+      }
+      return { ...base, ...storage };
+    }
+
+    const storage = await inquirer.prompt([
+      {
+        type: 'list', name: 'keyStorage', message: 'OpenCode 如何保存 API Key：',
+        choices: [
+          { name: '写入 OpenCode config JSONC', value: 'config' },
+          { name: '写入 ~/.local/share/opencode/auth.json', value: 'authFile' }
+        ]
+      },
+      {
+        type: 'list', name: 'npm', message: 'Provider 协议：',
+        choices: [
+          { name: 'OpenAI-compatible Chat Completions', value: '@ai-sdk/openai-compatible' },
+          { name: 'OpenAI Responses API', value: '@ai-sdk/openai' }
+        ]
+      }
+    ]);
+    return { ...base, ...storage };
+  }
+
+  async chooseAndApply(tool) {
+    const profiles = await this.manager.list(tool);
+    if (profiles.length === 0) {
+      console.log(chalk.yellow('还没有保存的 profile，请先新增一个。'));
+      return;
+    }
+    const { name } = await inquirer.prompt([
+      {
+        type: 'list', name: 'name', message: '选择要应用的 profile：',
+        choices: profiles.map((item) => ({ name: `${item.name} — ${item.profile.baseUrl}`, value: item.name }))
+      }
+    ]);
+    await this.applyProfile(tool, name);
+  }
+
+  async applyProfile(tool, name, { confirmed = false } = {}) {
+    const profile = (await this.manager.list(tool)).find((item) => item.name === name)?.profile;
+    if (!profile) throw new Error(`找不到 profile “${name}”`);
+
+    if (!confirmed) {
+      const files = await this.manager.getNativeFiles(tool);
+      console.log(chalk.yellow(`\n将把 “${name}” 写入：`));
+      files.forEach((file) => console.log(chalk.gray(`  • ${file.path}`)));
+      const { approve } = await inquirer.prompt([
+        { type: 'confirm', name: 'approve', message: '确认应用此配置？', default: true }
+      ]);
+      if (!approve) {
+        console.log(chalk.yellow('已取消。'));
+        return;
+      }
+    }
+
+    await this.manager.apply(tool, name);
+    console.log(chalk.green(`✅ 已应用 ${TOOL_DETAILS[tool].title} profile “${name}”`));
+    console.log(chalk.gray(`   Base URL: ${profile.baseUrl}`));
+    console.log(chalk.gray(`   Key: ${profileMask(profile.apiKey)}`));
+  }
+
+  async showProfiles(tool) {
+    const profiles = await this.manager.list(tool);
+    const active = await this.manager.getActive(tool);
+    const detail = TOOL_DETAILS[tool];
+    console.log(chalk.cyan.bold(`\n${detail.icon} ${detail.title} profiles`));
+    if (profiles.length === 0) {
+      console.log(chalk.yellow('暂无保存的 profile。'));
+      return;
+    }
+    for (const { name, profile } of profiles) {
+      const activeMark = active?.name === name ? chalk.green(' ★ 当前') : '';
+      console.log(`${chalk.white.bold(name)}${activeMark}`);
+      console.log(chalk.gray(`  Base URL: ${profile.baseUrl}`));
+      console.log(chalk.gray(`  Key: ${profileMask(profile.apiKey)}`));
+      if (profile.model) console.log(chalk.gray(`  Model: ${profile.model}`));
+      if (profile.providerId) console.log(chalk.gray(`  Provider: ${profile.providerId}`));
+    }
+  }
+
+  async showStatus() {
+    console.log(chalk.cyan.bold('\n📊 Agent CLI 当前状态'));
+    for (const [tool, detail] of Object.entries(TOOL_DETAILS)) {
+      const active = await this.manager.getActive(tool);
+      if (!active) {
+        console.log(chalk.gray(`${detail.icon} ${detail.title}: 未应用 profile`));
+        continue;
+      }
+      console.log(chalk.white(`${detail.icon} ${detail.title}: ${active.name}`));
+      console.log(chalk.gray(`   ${active.profile.baseUrl} · ${profileMask(active.profile.apiKey)}`));
+    }
+  }
+
+  async editProfilesJson() {
+    const profilesPath = await this.manager.ensureProfiles();
+    console.log(chalk.cyan(`\n编辑配置库：${profilesPath}`));
+    await this.editor.edit(profilesPath);
+    await this.manager.getProfilesDocument();
+    console.log(chalk.green('✅ profiles.json 格式有效。'));
+  }
+
+  async editNativeConfig(tool) {
+    const files = await this.manager.getNativeFiles(tool);
+    let selected = files[0];
+    if (files.length > 1) {
+      const { filePath } = await inquirer.prompt([
+        {
+          type: 'list', name: 'filePath', message: '选择原生配置文件：',
+          choices: files.map((file) => ({ name: `${file.label} (${file.path})`, value: file.path }))
+        }
+      ]);
+      selected = files.find((file) => file.path === filePath);
+    }
+    console.log(chalk.yellow(`\n高级编辑：${selected.path}`));
+    console.log(chalk.gray('保存后由对应工具读取；请确认 JSON/JSONC/TOML 格式正确。'));
+    await this.editor.edit(selected.path, { initialContent: selected.format === 'toml' ? '' : '{}\n' });
+  }
+}
+
+export default AgentCliApp;

@@ -1,152 +1,135 @@
-# CC CLI - Claude Code 配置管理工具
+# agent-cli
 
-推荐一下我自己搭的中转站 价格全网最低 支持试用 https://lingsuan.nmyh.cc/
+`agent-cli` 是一个本地配置管理工具，用于在 Claude Code、Codex 和 OpenCode 之间保存、编辑并应用多个 API 连接 profile。
 
-**Language**: [中文](README.md) | [English](README_EN.md)
+它把 profile 配置库和各工具的原生配置分开：先安全地保存命名 profile，再经由明确的“应用”确认写入目标工具。
 
-[![NPM版本](https://img.shields.io/npm/v/@cjh0/cc-cli.svg)](https://www.npmjs.com/package/@cjh0/cc-cli)
-[![下载量](https://img.shields.io/npm/dm/@cjh0/cc-cli.svg)](https://www.npmjs.com/package/@cjh0/cc-cli)
-![License](https://img.shields.io/badge/license-MIT-green.svg)
+## 功能
 
-一键切换 claude code / codex 配置的命令行工具。支持多站点、多 Token 管理，智能合并配置，WebDAV 云端备份，无需手动修改配置文件。
+- Claude Code：管理 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` 和可选模型。
+- Codex：管理自定义 `model_provider`、Base URL、模型和 API Key；保留现有 provider、MCP 等无关 TOML 配置。
+- OpenCode：管理 provider 的 `options.baseURL`、`options.apiKey` / auth store 和默认模型；以 JSONC 方式修改，保留原有注释。
+- 每个工具都有交互式菜单、profile 列表、配置切换和 JSON 编辑入口。
 
-## 📸 界面预览
-
-![配置切换界面](https://qm-cloud.oss-cn-chengdu.aliyuncs.com/test/otherType/github/image.png)
-![配置切换界面 - 新版](https://qm-cloud.oss-cn-chengdu.aliyuncs.com/test/otherType/PixPin_2025-10-28_08-34-10.png)
-
-## 📑 目录
-
-- [✨ 核心功能](#-核心功能)
-- [📦 安装使用](#-安装使用)
-- [🚀 使用方法](#-使用方法)
-- [📋 配置文件说明](#-配置文件说明)
-
-## ✨ 核心功能
-
-- 🔄 **一键切换** - 快速切换不同的 API 站点和 Token
-- 📋 **配置管理** - 查看、添加、删除 API 配置
-- 🔗 **智能合并** - 自动与 Claude Code 配置文件同步
-- ⚙️ **完整支持** - 支持所有 Claude Code 配置项
-- 💻 **Codex 支持** - 管理 Claude Code Codex 配置（仅支持 Claude 模型），支持开启/关闭 YOLO 模式
-- 🚀 **YOLO 模式** - 为 Claude Code API 和 Codex 提供最宽松配置模式，无条件批准所有工具使用请求
-- 🔔 **智能通知** - Claude Code 响应完成、工具批准等事件时自动推送系统通知，避免长时间等待
-- ☁️ **WebDAV 备份** - 支持配置文件云端备份与恢复（坚果云、其他标准 WebDAV 等）
-  - **CC-CLI 配置备份** - 📁.cc-cli 下 api_config.json 等等
-  - **Claude Code 配置备份** - 📄 settings.json 📄 CLAUDE.md 📁 agents/ 📁 commands/
-  - **Codex 备份** - 📄 config.toml 📄 auth.json 📄 AGENTS.md
-
-## 📦 安装使用
+## 安装与启动
 
 ```bash
-# 全局安装
-npm install -g @cjh0/cc-cli
+git clone git@github.com:crazyMessi/agent-cli.git
+cd agent-cli
+npm install
+npm link
+
+agent-cli
 ```
 
-## 🚀 使用方法
-
-### 主要命令
+如果不想全局注册命令，也可以运行：
 
 ```bash
-# 启动交互式界面
-cc
-# 如果遇到命令冲突，使用备用命令
-cc-cli
-
-# Claude配置管理
-cc api
-
-# 快速切换 API 配置
-cc apiuse
-
-# 查看当前状态
-cc status
-
-# 查看帮助
-cc --help
+npm start
 ```
 
-**⚠️ 命令冲突解决**：如果遇到 `clang: error` 错误，说明 `cc` 命令与系统的 C 编译器冲突，请使用 `cc-cli` 命令
+需要 Node.js 18 或更高版本。
 
-## 📋 配置文件说明
+## 命令
 
-### 智能配置合并
+```bash
+# 进入交互式主菜单
+agent-cli
 
-工具会自动将你选择的 API 配置与现有的 Claude Code/codex 设置合并，保留所有原有配置项，只更新 API 相关设置。
+# 各工具的交互式菜单
+agent-cli claude
+agent-cli codex
+agent-cli opencode
 
-### 配置格式示例
+# 命令行入口
+agent-cli claude --list
+agent-cli codex --add
+agent-cli opencode --apply team-gateway
+
+# 编辑所有 profiles 的 JSON 配置库
+agent-cli claude --edit-json
+agent-cli codex --edit-json
+agent-cli opencode --edit-json
+
+# 编辑目标工具的原生配置（Codex 会让你选择 TOML 或 auth.json）
+agent-cli claude --edit-native
+agent-cli codex --edit-native
+agent-cli opencode --edit-native
+
+# 查看当前已应用的 profile
+agent-cli status
+```
+
+## 配置文件与写入目标
+
+| 工具 | agent-cli 管理的 profile | 应用后的原生文件 |
+| --- | --- | --- |
+| Claude Code | `~/.agent-cli/profiles.json` 的 `profiles.claude` | `~/.claude/settings.json`（或 `CLAUDE_CONFIG_DIR`） |
+| Codex | `~/.agent-cli/profiles.json` 的 `profiles.codex` | `~/.codex/config.toml`、`~/.codex/auth.json`（或 `CODEX_HOME`） |
+| OpenCode | `~/.agent-cli/profiles.json` 的 `profiles.opencode` | `~/.config/opencode/opencode.jsonc` / 已有 `opencode.json`、`~/.local/share/opencode/auth.json` |
+
+首次保存时，`profiles.json` 和新建的凭据文件会以仅当前用户可读写的权限创建。不要将含明文密钥的文件提交到 Git。
+
+## Profile JSON 示例
+
+`~/.agent-cli/profiles.json` 使用统一的 JSON 结构。你可以从任何一个工具菜单选择“编辑 agent-cli profiles.json”打开它：
 
 ```json
 {
-  "sites": {
-    "XX公益站": {
-      "url": "https://api.example.com",
-      "description": "同时支持Claude Code和Codex",
-      "claude": {
-        "env": {
-          "ANTHROPIC_BASE_URL": "https://api.example.com",
-          "ANTHROPIC_AUTH_TOKEN": {
-            "主力Token": "sk-xxxxxxxxxxxxxx",
-            "备用Token": "sk-yyyyyyyyyyyyyy"
-          }
-        }
-      },
-      "codex": {
-        "OPENAI_API_KEY": "sk-xxxxxxxxxxxxxx",
-        "model": "gpt-5",
-        "model_reasoning_effort": "high",
-        "model_providers": {
-          "duckcoding": {
-            "name": "duckcoding",
-            "base_url": "https://jp.duckcoding.com/v1"
-          }
-        }
+  "schemaVersion": 1,
+  "profiles": {
+    "claude": {
+      "team-gateway": {
+        "baseUrl": "https://claude.example.com",
+        "apiKey": "replace-me",
+        "authType": "authToken",
+        "model": ""
       }
     },
-    // 具体看注释
-    "XX公益站2": {
-      "url": "https://api.demo.com", // （可选）站点的地址 免得忘记公益站点，后期会支持一键打开
-      "description": "仅支持Claude Code API", // 随意 可不填
-      // Claude Code API配置（最简配置，兼容官方大部分配置，会覆盖配置文件）
-      "claude": {
-        "env": {
-          "ANTHROPIC_BASE_URL": "https://api.demo.com",
-          // Token支持两种格式：
-          // 1. 对象格式（支持多个token）
-          "ANTHROPIC_AUTH_TOKEN": {
-            "Token1": "sk-aaaaaaaaaaaaaaa",
-            "Token2": "sk-bbbbbbbbbbbbbbb"
-          }
-          // 2. 字符串格式（单个token，自动命名为"默认Token"）
-          // "ANTHROPIC_AUTH_TOKEN": "sk-xxxxxxxxxxxxxx"
-        }
-      },
-      // Codex API配置(最简配置，兼容官方大部分配置)
-      "codex": {
-        // API Key同样支持两种格式：
-        // 1. 对象格式（支持多个API Key）
-        "OPENAI_API_KEY": {
-          "主要Key": "sk-xxxxxxxxxxxxxx",
-          "测试Key": "sk-zzzzzzzzzzzzzzz"
-        },
-        // 2. 字符串格式（单个API Key，自动命名为"默认API Key"）
-        // "OPENAI_API_KEY": "sk-xxxxxxxxxxxxxx",
-        "model": "gpt-5-code", // 使用Claude模型
-        "model_reasoning_effort": "medium", // 推理强度：low/medium/high
-        "model_providers": {
-          "custom_provider": {
-            "name": "custom_provider",
-            "base_url": "https://api.demo.com/v1"
-          }
-        }
+    "codex": {
+      "team-gateway": {
+        "baseUrl": "https://api.example.com/v1",
+        "apiKey": "replace-me",
+        "providerId": "team-gateway",
+        "providerName": "Team Gateway",
+        "model": "gpt-5-codex",
+        "keyStorage": "authFile"
+      }
+    },
+    "opencode": {
+      "team-gateway": {
+        "baseUrl": "https://api.example.com/v1",
+        "apiKey": "replace-me",
+        "providerId": "team-gateway",
+        "providerName": "Team Gateway",
+        "model": "gpt-5-codex",
+        "npm": "@ai-sdk/openai-compatible",
+        "keyStorage": "authFile"
       }
     }
+  },
+  "active": {
+    "claude": null,
+    "codex": null,
+    "opencode": null
   }
 }
 ```
 
-## ⭐ Star History
+`keyStorage` 的含义：
 
-[![Star History Chart](https://api.star-history.com/svg?repos=cjh-store/cc&type=Date)](https://star-history.com/#cjh-store/cc&Date)
+- Codex：`authFile` 写入 `~/.codex/auth.json`；`environment` 只在 `config.toml` 引用 `envKey`，需要你自行导出该环境变量。
+- OpenCode：`config` 写入 `opencode.json[c]` 的 `options.apiKey`；`authFile` 写入 OpenCode 的 `auth.json`。
 
----
+## 安全提示
+
+- “新增 profile”只保存配置，不会立即覆盖目标工具；只有确认“应用”才写入原生文件。
+- Claude Code 只会设置一种认证变量，避免 `ANTHROPIC_AUTH_TOKEN` 与 `ANTHROPIC_API_KEY` 同时冲突。
+- Codex 使用官方支持的自定义 `model_providers` 配置，并保留现有无关 table。
+- OpenCode 支持 JSONC；不要手动把项目级 `opencode.json` 中的密钥提交到仓库。
+
+## 验证
+
+```bash
+npm test
+```
