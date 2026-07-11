@@ -36,10 +36,18 @@ class CodexAdapter {
     ];
   }
 
+  async getProviderIds() {
+    const configSnapshot = await readFileSnapshot(this.configPath, '', 'Codex config.toml');
+    const config = parseToml(configSnapshot.content);
+    const providers = isObject(config.model_providers) ? config.model_providers : {};
+    return Object.keys(providers);
+  }
+
   async apply(profile) {
     const configSnapshot = await readFileSnapshot(this.configPath, '', 'Codex config.toml');
     const config = parseToml(configSnapshot.content);
     const providers = isObject(config.model_providers) ? config.model_providers : {};
+    const previousProviderId = typeof config.model_provider === 'string' ? config.model_provider : '';
     const existingProvider = isObject(providers[profile.providerId])
       ? providers[profile.providerId]
       : {};
@@ -66,6 +74,10 @@ class CodexAdapter {
     config.model_provider = profile.providerId;
     if (profile.model) {
       config.model = profile.model;
+    } else if (profile.clearDefaultModel && (
+      previousProviderId !== profile.providerId || existingProvider.base_url !== profile.baseUrl
+    )) {
+      delete config.model;
     }
 
     let authSnapshot;

@@ -77,6 +77,9 @@ function normalizeProfile(tool, profile) {
   assertUrl(normalized.baseUrl);
   normalized.baseUrl = normalized.baseUrl.trim();
   normalized.model = normalizeOptionalString(normalized.model, '模型');
+  if (normalized.clearDefaultModel !== undefined && typeof normalized.clearDefaultModel !== 'boolean') {
+    throw new Error('clearDefaultModel 必须是布尔值');
+  }
 
   if (tool === 'claude') {
     normalized.authType = normalized.authType || 'authToken';
@@ -159,6 +162,11 @@ class AgentConfigManager {
     return this.store.getActive(tool);
   }
 
+  async discoverOpenCodeModels(profile) {
+    const normalizedProfile = normalizeProfile('opencode', profile);
+    return normalizeOpenCodeModels(await this.modelCatalog.discover(normalizedProfile));
+  }
+
   async syncOpenCodeModels(name) {
     const profile = await this.store.get('opencode', name);
     if (!profile) {
@@ -166,13 +174,12 @@ class AgentConfigManager {
     }
 
     const normalizedProfile = normalizeProfile('opencode', profile);
-    const discoveredModels = normalizeOpenCodeModels(await this.modelCatalog.discover(normalizedProfile));
+    const discoveredModels = await this.discoverOpenCodeModels(normalizedProfile);
     const models = mergeOpenCodeModels(normalizedProfile.models, discoveredModels);
     const updatedProfile = { ...normalizedProfile, models };
-    const documentBeforeSync = await this.store.getDocument();
-
-    const { rollback, ...result } = await this.adapters.opencode.apply(updatedProfile);
-    await this.#persistAppliedProfile('opencode', name, updatedProfile, documentBeforeSync, rollback);
+    const [result] = await this.applyMany([
+      { tool: 'opencode', name, profile: updatedProfile }
+    ]);
     return {
       name,
       profile: updatedProfile,
@@ -189,18 +196,96 @@ class AgentConfigManager {
       throw new Error(`找不到 ${tool} 配置 “${name}”`);
     }
 
-    const adapter = this.adapters[tool];
-    if (!adapter) {
-      throw new Error(`${tool} 配置写入尚未实现`);
+    const [result] = await this.applyMany([{ tool, name, profile }]);
+    return result;
+  }
+
+  /**
+   * Applies one named supplier to several tools as a single transaction.
+   * Native files are written first; the profile library is updated only after
+   * every adapter succeeds. Any later failure restores both kinds of state.
+   */
+  async applyMany(entries) {
+    if (!Array.isArray(entries) || entries.length === 0) {
+      throw new Error('至少需要应用一个 profile');
     }
 
-    // Raw JSON edits bypass upsert(), so validate and normalize again before
-    // any adapter is allowed to touch a native configuration file.
-    const normalizedProfile = normalizeProfile(tool, profile);
-    const documentBeforeApply = await this.store.getDocument();
-    const { rollback, ...result } = await adapter.apply(normalizedProfile);
-    await this.#persistAppliedProfile(tool, name, normalizedProfile, documentBeforeApply, rollback);
-    return { name, profile: normalizedProfile, ...result };
+    const seen = new Set();
+    const prepared = [];
+    for (const entry of entries) {
+      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new Error('批量应用项必须是对象');
+      }
+      const { tool, name } = entry;
+      this.#assertTool(tool);
+      assertNonEmptyString(name, 'Profile 名称');
+      const normalizedName = name.trim();
+      const identity = `${tool}:${normalizedName}`;
+      if (seen.has(identity)) {
+        throw new Error(`重复应用 ${tool} profile “${normalizedName}”`);
+      }
+      seen.add(identity);
+
+      const sourceProfile = Object.hasOwn(entry, 'profile')
+        ? entry.profile
+        : await this.store.get(tool, normalizedName);
+      if (!sourceProfile) {
+        throw new Error(`找不到 ${tool} 配置 “${normalizedName}”`);
+      }
+
+      const adapter = this.adapters[tool];
+      if (!adapter) {
+        throw new Error(`${tool} 配置写入尚未实现`);
+      }
+      // Raw JSON edits bypass upsert(), so validate and normalize before any
+      // adapter is allowed to touch a native configuration file.
+      prepared.push({
+        tool,
+        name: normalizedName,
+        profile: normalizeProfile(tool, sourceProfile),
+        adapter
+      });
+    }
+
+    const storeSnapshot = typeof this.store.captureSnapshot === 'function'
+      ? await this.store.captureSnapshot()
+      : null;
+    const documentBeforeApply = storeSnapshot ? null : await this.store.getDocument();
+    const applied = [];
+    try {
+      for (const item of prepared) {
+        const { rollback, ...result } = await item.adapter.apply(item.profile);
+        applied.push({ rollback });
+        item.result = result;
+      }
+
+      for (const item of prepared) {
+        await this.store.upsert(item.tool, item.name, item.profile);
+        await this.store.activate(item.tool, item.name);
+      }
+
+      return prepared.map(({ tool, name, profile, result }) => ({
+        tool,
+        name,
+        profile,
+        ...result
+      }));
+    } catch (error) {
+      const rollbackJobs = [
+        ...applied.reverse().map(({ rollback }) => async () => {
+          if (typeof rollback === 'function') await rollback();
+        }),
+        async () => {
+          if (storeSnapshot) return this.store.restoreSnapshot(storeSnapshot);
+          return this.store.replaceDocument(documentBeforeApply);
+        }
+      ];
+      const rollbackResults = await Promise.allSettled(rollbackJobs.map((job) => job()));
+      if (rollbackResults.some((result) => result.status === 'rejected')) {
+        throw new Error(`${error.message}；部分配置回滚失败`);
+      }
+      throw error;
+    }
   }
 
   async getNativeFiles(tool) {
@@ -212,27 +297,24 @@ class AgentConfigManager {
     return adapter.getNativeFiles();
   }
 
+  async getNativeProviderIds(tool) {
+    this.#assertTool(tool);
+    const adapter = this.adapters[tool];
+    if (!adapter || typeof adapter.getProviderIds !== 'function') return [];
+    const providerIds = await adapter.getProviderIds();
+    if (!Array.isArray(providerIds)) return [];
+    return [...new Set(providerIds
+      .filter((providerId) => typeof providerId === 'string')
+      .map((providerId) => providerId.trim())
+      .filter(Boolean))];
+  }
+
   #assertTool(tool) {
     if (!TOOL_NAMES.has(tool)) {
       throw new Error(`不支持的工具: ${tool}`);
     }
   }
 
-  async #persistAppliedProfile(tool, name, profile, documentBeforeApply, rollback) {
-    try {
-      await this.store.upsert(tool, name, profile);
-      await this.store.activate(tool, name);
-    } catch (error) {
-      const rollbackResults = await Promise.allSettled([
-        ...(typeof rollback === 'function' ? [rollback()] : []),
-        this.store.replaceDocument(documentBeforeApply)
-      ]);
-      if (rollbackResults.some((result) => result.status === 'rejected')) {
-        throw new Error(`${error.message}；部分配置回滚失败`);
-      }
-      throw error;
-    }
-  }
 }
 
 export { normalizeProfile };

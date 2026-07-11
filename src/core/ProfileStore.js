@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -48,6 +48,31 @@ class ProfileStore {
 
   async replaceDocument(document) {
     await this.#writeDocument(clone(document));
+  }
+
+  async captureSnapshot() {
+    try {
+      return { exists: true, content: await readFile(this.configPath, 'utf8') };
+    } catch (error) {
+      if (error.code === 'ENOENT') return { exists: false };
+      throw new Error(`读取 profiles.json 失败: ${error.message}`);
+    }
+  }
+
+  async restoreSnapshot(snapshot) {
+    if (snapshot === null || typeof snapshot !== 'object' || typeof snapshot.exists !== 'boolean') {
+      throw new Error('profiles.json 快照无效');
+    }
+    if (!snapshot.exists) {
+      await rm(this.configPath, { force: true });
+      return;
+    }
+    if (typeof snapshot.content !== 'string') {
+      throw new Error('profiles.json 快照内容无效');
+    }
+    await mkdir(this.configDir, { recursive: true, mode: 0o700 });
+    await this.#setPrivateMode(this.configDir, 0o700);
+    await writePrivateText(this.configPath, snapshot.content);
   }
 
   async ensure() {

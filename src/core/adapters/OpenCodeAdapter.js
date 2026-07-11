@@ -81,6 +81,13 @@ class OpenCodeAdapter {
     ];
   }
 
+  async getProviderIds() {
+    const configPath = await this.getConfigPath();
+    const configSnapshot = await readFileSnapshot(configPath, '{}\n', 'OpenCode config');
+    const config = parseJsonc(configSnapshot.content, 'OpenCode config');
+    return isObject(config.provider) ? Object.keys(config.provider) : [];
+  }
+
   async apply(profile) {
     const configPath = await this.getConfigPath();
     const configSnapshot = await readFileSnapshot(configPath, '{}\n', 'OpenCode config');
@@ -90,6 +97,7 @@ class OpenCodeAdapter {
       && isObject(currentConfig.provider[profile.providerId])
       ? currentConfig.provider[profile.providerId]
       : {};
+    const currentProviderOptions = isObject(currentProvider.options) ? currentProvider.options : {};
     const modelFilters = {
       whitelist: stringArray(currentProvider.whitelist),
       blacklist: stringArray(currentProvider.blacklist)
@@ -104,7 +112,7 @@ class OpenCodeAdapter {
     source = applyModification(source, ['provider', profile.providerId, 'name'], profile.providerName);
     source = applyModification(source, ['provider', profile.providerId, 'options', 'baseURL'], profile.baseUrl);
 
-    const hasConfigKey = isObject(currentProvider.options) && typeof currentProvider.options.apiKey === 'string';
+    const hasConfigKey = typeof currentProviderOptions.apiKey === 'string';
     if (profile.keyStorage === 'config') {
       source = applyModification(source, ['provider', profile.providerId, 'options', 'apiKey'], profile.apiKey);
     } else if (hasConfigKey) {
@@ -123,6 +131,12 @@ class OpenCodeAdapter {
       if (modelId) {
         modelsToWrite.set(modelId, modelsToWrite.get(modelId) || { id: modelId, name: modelId });
       }
+    } else if (profile.clearDefaultModel && (
+      typeof currentConfig.model !== 'string'
+      || !currentConfig.model.startsWith(`${profile.providerId}/`)
+      || currentProviderOptions.baseURL !== profile.baseUrl
+    )) {
+      source = applyModification(source, ['model'], undefined);
     }
 
     for (const model of modelsToWrite.values()) {

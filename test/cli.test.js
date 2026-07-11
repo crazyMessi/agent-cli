@@ -11,6 +11,10 @@ test('agent-cli exposes separate Claude Code, Codex, and OpenCode commands', asy
   const { stdout } = await execFileAsync(process.execPath, [binPath, '--help']);
 
   assert.match(stdout, /Usage: agent-cli/);
+  assert.match(stdout, /connect/);
+  assert.match(stdout, /use/);
+  assert.match(stdout, /models/);
+  assert.match(stdout, /advanced/);
   assert.match(stdout, /claude/);
   assert.match(stdout, /codex/);
   assert.match(stdout, /opencode/);

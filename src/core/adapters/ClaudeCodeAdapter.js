@@ -28,6 +28,7 @@ class ClaudeCodeAdapter {
     const settingsSnapshot = await readFileSnapshot(this.settingsPath, '{}\n', 'Claude Code settings.json');
     const settings = parseJsonObject(settingsSnapshot.content, 'Claude Code settings.json');
     const currentEnv = isObject(settings.env) ? { ...settings.env } : {};
+    const previousBaseUrl = currentEnv.ANTHROPIC_BASE_URL;
 
     for (const key of CLAUDE_ENV_KEYS) {
       delete currentEnv[key];
@@ -41,6 +42,8 @@ class ClaudeCodeAdapter {
     currentEnv[profile.authType === 'apiKey' ? 'ANTHROPIC_API_KEY' : 'ANTHROPIC_AUTH_TOKEN'] = profile.apiKey;
     if (profile.model) {
       currentEnv.ANTHROPIC_MODEL = profile.model;
+    } else if (profile.clearDefaultModel && previousBaseUrl !== profile.baseUrl) {
+      delete currentEnv.ANTHROPIC_MODEL;
     }
 
     settings.env = currentEnv;
