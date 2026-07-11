@@ -6,23 +6,25 @@
 
 ## 功能
 
-- Claude Code：管理 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` 和可选模型；留空模型会保留原有设置。
+- Claude Code：管理 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` 和可选模型。
 - Codex：管理自定义 `model_provider`、Base URL、模型和 API Key；保留现有 provider、MCP 等无关 TOML 配置。
-- OpenCode：管理 provider 的 `options.baseURL`、`options.apiKey` / auth store 和默认模型；以 JSONC 方式修改，保留原有注释。
+- OpenCode：管理 provider 的 `options.baseURL`、`options.apiKey` / auth store 和默认模型；以 JSONC 方式修改，保留原有注释与模型元数据。
 - 每个工具都有交互式菜单、profile 列表、配置切换和 JSON 编辑入口。
+
+三个工具的模型字段都是可选的；留空时 `agent-cli` 保留目标配置中已有的模型设置。
 
 ## 安装与启动
 
 ```bash
 git clone git@github.com:crazyMessi/agent-cli.git
 cd agent-cli
-npm install
+npm ci
 npm link
 
 agent-cli
 ```
 
-如果不想全局注册命令，也可以运行：
+`npm link` 会把当前仓库版本注册为全局 `agent-cli` 命令。如果不想全局注册，也可以运行：
 
 ```bash
 npm start
@@ -46,6 +48,10 @@ agent-cli claude --list
 agent-cli codex --add
 agent-cli opencode --apply team-gateway
 
+# 显示或编辑统一的 profile 配置库
+agent-cli profiles
+agent-cli profiles --edit-json
+
 # 编辑所有 profiles 的 JSON 配置库
 agent-cli claude --edit-json
 agent-cli codex --edit-json
@@ -60,15 +66,19 @@ agent-cli opencode --edit-native
 agent-cli status
 ```
 
+`--apply <name>` 会显示将被写入的原生文件并要求确认；当前没有 `--yes` 或无交互模式。
+
 ## 配置文件与写入目标
 
 | 工具 | agent-cli 管理的 profile | 应用后的原生文件 |
 | --- | --- | --- |
 | Claude Code | `~/.agent-cli/profiles.json` 的 `profiles.claude` | `~/.claude/settings.json`（或 `CLAUDE_CONFIG_DIR`） |
 | Codex | `~/.agent-cli/profiles.json` 的 `profiles.codex` | `~/.codex/config.toml`、`~/.codex/auth.json`（或 `CODEX_HOME`） |
-| OpenCode | `~/.agent-cli/profiles.json` 的 `profiles.opencode` | `~/.config/opencode/opencode.jsonc` / 已有 `opencode.json`、`~/.local/share/opencode/auth.json` |
+| OpenCode | `~/.agent-cli/profiles.json` 的 `profiles.opencode` | 首个已存在的 `opencode.jsonc` / `opencode.json`，或新建 `~/.config/opencode/opencode.jsonc`；可选 `~/.local/share/opencode/auth.json` |
 
-首次保存时，`profiles.json` 和新建的凭据文件会以仅当前用户可读写的权限创建。不要将含明文密钥的文件提交到 Git。
+Claude Code 支持 `CLAUDE_CONFIG_DIR`，Codex 支持 `CODEX_HOME`。OpenCode 默认只操作全局配置：优先使用 `OPENCODE_CONFIG` 指定的文件；否则使用 `OPENCODE_CONFIG_DIR`，再否则 `$XDG_CONFIG_HOME/opencode`（默认 `~/.config/opencode`）。若两个文件都存在，优先 `opencode.jsonc`，其次 `opencode.json`；都不存在时创建 `opencode.jsonc`。OpenCode auth 文件使用 `$XDG_DATA_HOME/opencode/auth.json`（默认 `~/.local/share/opencode/auth.json`）。如需编辑项目或自定义文件，请先设置 `OPENCODE_CONFIG`。
+
+在 macOS/Linux，agent-cli 自身写入的文件会设为 `0600`，`~/.agent-cli` 会设为 `0700`；Windows 则由文件系统 ACL 决定。不要将含明文密钥的文件提交到 Git。
 
 ## Profile JSON 示例
 
@@ -121,12 +131,26 @@ agent-cli status
 - Codex：`authFile` 写入 `~/.codex/auth.json`；`environment` 只在 `config.toml` 引用 `envKey`，不会收集或保存 API Key，需要你自行导出该环境变量。
 - OpenCode：`config` 写入 `opencode.json[c]` 的 `options.apiKey`；`authFile` 写入 OpenCode 的 `auth.json`。
 
+可选高级字段：Claude profile 可设置 `extraEnv`（额外环境变量，不能覆盖由 profile 管理的 Base URL/认证字段）；Codex 新 provider 的 `wireApi` 默认为 `responses`；OpenCode profile 可通过 `npm` 选择 `@ai-sdk/openai-compatible` 或 `@ai-sdk/openai`。
+
+字段默认值：Claude 的 `authType` 默认为 `authToken`；Codex 的 `providerName` 默认为 `providerId`、`keyStorage` 默认为 `authFile`；若选择 `environment`，`envKey` 默认 `OPENAI_API_KEY` 且没有 `apiKey` 字段。OpenCode 的 `providerName` 默认为 `providerId`、`keyStorage` 默认为 `config`、`npm` 默认为 `@ai-sdk/openai-compatible`。
+
+## 应用与编辑行为
+
+- 新增 profile 只保存到 `~/.agent-cli/profiles.json`；选择“应用”或 `--apply <name>` 后会显示目标文件并要求确认。
+- “编辑 agent-cli profiles.json”允许直接修改统一配置库；关闭编辑器后会检查 JSON 语法，在写入任一原生配置前还会再次校验该工具所需的字段。
+- “编辑原生配置文件”是高级入口：Claude Code 直接编辑 `settings.json`，Codex 可选 `config.toml` 或 `auth.json`，OpenCode 可选 JSONC 配置或 `auth.json`；该入口不会替你校验 JSONC/TOML。
+- OpenCode 的自定义 provider 在设置模型时会同时登记 `provider.<id>.models.<model>`；模型 ID 可以包含 `/`。
+- Codex 应用会保留无关 TOML 值，但会重新序列化 `config.toml`；其注释、空白和字段顺序可能变化。
+- 编辑器优先使用 `VISUAL`，其次 `EDITOR`；未设置时 macOS 使用 TextEdit、Linux 使用 nano、Windows 使用 Notepad。
+
 ## 安全提示
 
 - “新增 profile”只保存配置，不会立即覆盖目标工具；只有确认“应用”才写入原生文件。
 - Claude Code 只会设置一种认证变量，避免 `ANTHROPIC_AUTH_TOKEN` 与 `ANTHROPIC_API_KEY` 同时冲突。
 - Codex 使用官方支持的自定义 `model_providers` 配置，并保留现有无关 table。
 - OpenCode 支持 JSONC；不要手动把项目级 `opencode.json` 中的密钥提交到仓库。
+- 应用 profile 不会清理其他 provider 或 auth 文件中无关的历史凭据；请使用 profile 或原生配置编辑入口删除它们。
 
 ## 验证
 
