@@ -20,6 +20,16 @@ function assertUrl(value) {
   }
 }
 
+function normalizeOptionalString(value, label, fallback = '') {
+  if (value === undefined || value === null || value === '') {
+    return fallback;
+  }
+  if (typeof value !== 'string') {
+    throw new Error(`${label}必须是字符串`);
+  }
+  return value.trim() || fallback;
+}
+
 function normalizeProfile(tool, profile) {
   if (profile === null || typeof profile !== 'object' || Array.isArray(profile)) {
     throw new Error('配置必须是一个 JSON 对象');
@@ -27,20 +37,25 @@ function normalizeProfile(tool, profile) {
 
   const normalized = structuredClone(profile);
   assertUrl(normalized.baseUrl);
-  assertNonEmptyString(normalized.apiKey, 'API Key');
   normalized.baseUrl = normalized.baseUrl.trim();
+  normalized.model = normalizeOptionalString(normalized.model, '模型');
 
   if (tool === 'claude') {
     normalized.authType = normalized.authType || 'authToken';
     if (!['authToken', 'apiKey'].includes(normalized.authType)) {
       throw new Error('Claude Code 的 authType 必须是 authToken 或 apiKey');
     }
+    assertNonEmptyString(normalized.apiKey, 'API Key');
     return normalized;
   }
 
   assertNonEmptyString(normalized.providerId, 'Provider ID');
   normalized.providerId = normalized.providerId.trim();
-  normalized.providerName = normalized.providerName?.trim() || normalized.providerId;
+  normalized.providerName = normalizeOptionalString(
+    normalized.providerName,
+    'Provider 名称',
+    normalized.providerId
+  );
 
   if (tool === 'codex') {
     normalized.keyStorage = normalized.keyStorage || 'authFile';
@@ -48,7 +63,10 @@ function normalizeProfile(tool, profile) {
       throw new Error('Codex 的 keyStorage 必须是 authFile 或 environment');
     }
     if (normalized.keyStorage === 'environment') {
-      normalized.envKey = normalized.envKey?.trim() || 'OPENAI_API_KEY';
+      normalized.envKey = normalizeOptionalString(normalized.envKey, '环境变量名', 'OPENAI_API_KEY');
+      delete normalized.apiKey;
+    } else {
+      assertNonEmptyString(normalized.apiKey, 'API Key');
     }
   }
 
@@ -57,7 +75,8 @@ function normalizeProfile(tool, profile) {
     if (!['config', 'authFile'].includes(normalized.keyStorage)) {
       throw new Error('OpenCode 的 keyStorage 必须是 config 或 authFile');
     }
-    normalized.npm = normalized.npm?.trim() || '@ai-sdk/openai-compatible';
+    normalized.npm = normalizeOptionalString(normalized.npm, 'OpenCode npm provider', '@ai-sdk/openai-compatible');
+    assertNonEmptyString(normalized.apiKey, 'API Key');
   }
 
   return normalized;
@@ -112,9 +131,12 @@ class AgentConfigManager {
       throw new Error(`${tool} 配置写入尚未实现`);
     }
 
-    const result = await adapter.apply(profile);
+    // Raw JSON edits bypass upsert(), so validate and normalize again before
+    // any adapter is allowed to touch a native configuration file.
+    const normalizedProfile = normalizeProfile(tool, profile);
+    const result = await adapter.apply(normalizedProfile);
     await this.store.activate(tool, name);
-    return { name, profile, ...result };
+    return { name, profile: normalizedProfile, ...result };
   }
 
   async getNativeFiles(tool) {

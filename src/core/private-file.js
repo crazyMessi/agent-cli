@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 function isObject(value) {
@@ -58,6 +58,7 @@ async function writePrivateText(filePath, content) {
       await chmod(filePath, 0o600);
     }
   } catch (error) {
+    await rm(temporaryPath, { force: true }).catch(() => {});
     throw new Error(`写入 ${path.basename(filePath)} 失败: ${error.message}`);
   }
 }

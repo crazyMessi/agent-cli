@@ -64,13 +64,13 @@ test('a Codex environment profile keeps auth.json untouched and writes requires_
   const manager = new AgentConfigManager({ homeDir });
   await manager.upsert('codex', 'environment-gateway', {
     baseUrl: 'https://codex.example.test/v1',
-    apiKey: 'kept-only-in-profile-store',
     providerId: 'environment-gateway',
     providerName: 'Environment Gateway',
     model: 'gpt-5-codex',
     keyStorage: 'environment',
     envKey: 'TEAM_CODEX_KEY'
   });
+  assert.equal((await manager.list('codex'))[0].profile.apiKey, undefined);
   await manager.apply('codex', 'environment-gateway');
 
   const config = TOML.parse(await readFile(path.join(codexDir, 'config.toml'), 'utf8'));

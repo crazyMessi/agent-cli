@@ -1,6 +1,8 @@
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+
+import { writePrivateText } from './private-file.js';
 
 const TOOL_NAMES = new Set(['claude', 'codex', 'opencode']);
 
@@ -182,16 +184,8 @@ class ProfileStore {
     await mkdir(this.configDir, { recursive: true, mode: 0o700 });
     await this.#setPrivateMode(this.configDir, 0o700);
 
-    const temporaryPath = path.join(
-      this.configDir,
-      `.profiles-${process.pid}-${Date.now()}.json`
-    );
     const content = `${JSON.stringify(normalized, null, 2)}\n`;
-
-    await writeFile(temporaryPath, content, { encoding: 'utf8', mode: 0o600 });
-    await this.#setPrivateMode(temporaryPath, 0o600);
-    await rename(temporaryPath, this.configPath);
-    await this.#setPrivateMode(this.configPath, 0o600);
+    await writePrivateText(this.configPath, content);
   }
 
   async #setPrivateMode(targetPath, mode) {

@@ -100,6 +100,17 @@ class OpenCodeAdapter {
         ? profile.model
         : `${profile.providerId}/${profile.model}`;
       source = applyModification(source, ['model'], selectedModel);
+
+      const [modelProviderId, modelId] = selectedModel.split('/', 2);
+      if (modelProviderId === profile.providerId && modelId) {
+        const existingModel = isObject(currentProvider.models) && isObject(currentProvider.models[modelId])
+          ? currentProvider.models[modelId]
+          : {};
+        source = applyModification(source, ['provider', profile.providerId, 'models', modelId], {
+          ...existingModel,
+          name: existingModel.name || modelId
+        });
+      }
     }
 
     await writePrivateText(configPath, source.endsWith('\n') ? source : `${source}\n`);

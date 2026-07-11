@@ -43,3 +43,25 @@ test('applying a Claude profile preserves unrelated settings and uses exactly on
   });
   assert.equal((await manager.getActive('claude')).name, 'gateway');
 });
+
+test('a Claude profile without a model leaves an existing model setting untouched', async (t) => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'agent-cli-claude-model-'));
+  t.after(() => rm(homeDir, { recursive: true, force: true }));
+
+  const claudeDir = path.join(homeDir, '.claude');
+  await mkdir(claudeDir, { recursive: true });
+  await writeFile(path.join(claudeDir, 'settings.json'), JSON.stringify({
+    env: { ANTHROPIC_MODEL: 'existing-model' }
+  }));
+
+  const manager = new AgentConfigManager({ homeDir });
+  await manager.upsert('claude', 'gateway', {
+    baseUrl: 'https://claude.example.test',
+    apiKey: 'new-key',
+    authType: 'authToken'
+  });
+  await manager.apply('claude', 'gateway');
+
+  const settings = JSON.parse(await readFile(path.join(claudeDir, 'settings.json'), 'utf8'));
+  assert.equal(settings.env.ANTHROPIC_MODEL, 'existing-model');
+});

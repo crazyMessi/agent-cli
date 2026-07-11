@@ -6,7 +6,7 @@
 
 ## 功能
 
-- Claude Code：管理 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` 和可选模型。
+- Claude Code：管理 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` 和可选模型；留空模型会保留原有设置。
 - Codex：管理自定义 `model_provider`、Base URL、模型和 API Key；保留现有 provider、MCP 等无关 TOML 配置。
 - OpenCode：管理 provider 的 `options.baseURL`、`options.apiKey` / auth store 和默认模型；以 JSONC 方式修改，保留原有注释。
 - 每个工具都有交互式菜单、profile 列表、配置切换和 JSON 编辑入口。
@@ -118,7 +118,7 @@ agent-cli status
 
 `keyStorage` 的含义：
 
-- Codex：`authFile` 写入 `~/.codex/auth.json`；`environment` 只在 `config.toml` 引用 `envKey`，需要你自行导出该环境变量。
+- Codex：`authFile` 写入 `~/.codex/auth.json`；`environment` 只在 `config.toml` 引用 `envKey`，不会收集或保存 API Key，需要你自行导出该环境变量。
 - OpenCode：`config` 写入 `opencode.json[c]` 的 `options.apiKey`；`authFile` 写入 OpenCode 的 `auth.json`。
 
 ## 安全提示

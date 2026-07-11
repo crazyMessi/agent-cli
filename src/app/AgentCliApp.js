@@ -24,8 +24,16 @@ const TOOL_DETAILS = {
 
 function profileMask(value) {
   if (!value) return '未设置';
+  if (typeof value !== 'string') return '无效值';
   if (value.length <= 8) return '********';
   return `${value.slice(0, 4)}…${value.slice(-4)}`;
+}
+
+function credentialSummary(profile) {
+  if (profile.keyStorage === 'environment') {
+    return `Environment: ${profile.envKey}`;
+  }
+  return `Key: ${profileMask(profile.apiKey)}`;
 }
 
 function validUrl(value) {
@@ -176,10 +184,6 @@ class AgentCliApp {
       {
         type: 'input', name: 'baseUrl', message: 'Base URL：',
         validate: (input) => validUrl(input.trim()) || '请输入有效 URL（例如 https://api.example.com/v1）'
-      },
-      {
-        type: 'password', name: 'apiKey', mask: '*', message: 'API Key / Token：',
-        validate: (input) => input || 'API Key / Token 不能为空'
       }
     ]);
 
@@ -187,7 +191,6 @@ class AgentCliApp {
     const name = common.name.trim();
     await this.manager.upsert(tool, name, {
       baseUrl: common.baseUrl.trim(),
-      apiKey: common.apiKey,
       ...toolConfig
     });
     console.log(chalk.green(`✅ 已保存 ${detail.title} profile “${name}”`));
@@ -200,7 +203,7 @@ class AgentCliApp {
 
   async #collectToolConfig(tool, profileName) {
     if (tool === 'claude') {
-      return inquirer.prompt([
+      const claudeConfig = await inquirer.prompt([
         {
           type: 'list', name: 'authType', message: '认证头类型：',
           choices: [
@@ -208,8 +211,9 @@ class AgentCliApp {
             { name: 'x-api-key（ANTHROPIC_API_KEY）', value: 'apiKey' }
           ]
         },
-        { type: 'input', name: 'model', message: '模型（可选，留空则不设置 ANTHROPIC_MODEL）：' }
+        { type: 'input', name: 'model', message: '模型（可选，留空则保留现有 ANTHROPIC_MODEL）：' }
       ]);
+      return { ...claudeConfig, apiKey: await this.#promptApiKey() };
     }
 
     const base = await inquirer.prompt([
@@ -221,7 +225,7 @@ class AgentCliApp {
         type: 'input', name: 'providerName', message: 'Provider 显示名称：', default: profileName,
         validate: (input) => input.trim() || 'Provider 名称不能为空'
       },
-      { type: 'input', name: 'model', message: '模型 ID（可选）：', default: tool === 'codex' ? 'gpt-5-codex' : '' }
+      { type: 'input', name: 'model', message: '模型 ID（可选，留空则保留原生配置）：', default: tool === 'codex' ? 'gpt-5-codex' : '' }
     ]);
 
     if (tool === 'codex') {
@@ -243,7 +247,7 @@ class AgentCliApp {
         ]);
         return { ...base, ...storage, envKey };
       }
-      return { ...base, ...storage };
+      return { ...base, ...storage, apiKey: await this.#promptApiKey() };
     }
 
     const storage = await inquirer.prompt([
@@ -262,7 +266,17 @@ class AgentCliApp {
         ]
       }
     ]);
-    return { ...base, ...storage };
+    return { ...base, ...storage, apiKey: await this.#promptApiKey() };
+  }
+
+  async #promptApiKey() {
+    const { apiKey } = await inquirer.prompt([
+      {
+        type: 'password', name: 'apiKey', mask: '*', message: 'API Key / Token：',
+        validate: (input) => input || 'API Key / Token 不能为空'
+      }
+    ]);
+    return apiKey;
   }
 
   async chooseAndApply(tool) {
@@ -300,7 +314,7 @@ class AgentCliApp {
     await this.manager.apply(tool, name);
     console.log(chalk.green(`✅ 已应用 ${TOOL_DETAILS[tool].title} profile “${name}”`));
     console.log(chalk.gray(`   Base URL: ${profile.baseUrl}`));
-    console.log(chalk.gray(`   Key: ${profileMask(profile.apiKey)}`));
+    console.log(chalk.gray(`   ${credentialSummary(profile)}`));
   }
 
   async showProfiles(tool) {
@@ -316,7 +330,7 @@ class AgentCliApp {
       const activeMark = active?.name === name ? chalk.green(' ★ 当前') : '';
       console.log(`${chalk.white.bold(name)}${activeMark}`);
       console.log(chalk.gray(`  Base URL: ${profile.baseUrl}`));
-      console.log(chalk.gray(`  Key: ${profileMask(profile.apiKey)}`));
+      console.log(chalk.gray(`  ${credentialSummary(profile)}`));
       if (profile.model) console.log(chalk.gray(`  Model: ${profile.model}`));
       if (profile.providerId) console.log(chalk.gray(`  Provider: ${profile.providerId}`));
     }
@@ -331,7 +345,7 @@ class AgentCliApp {
         continue;
       }
       console.log(chalk.white(`${detail.icon} ${detail.title}: ${active.name}`));
-      console.log(chalk.gray(`   ${active.profile.baseUrl} · ${profileMask(active.profile.apiKey)}`));
+      console.log(chalk.gray(`   ${active.profile.baseUrl} · ${credentialSummary(active.profile)}`));
     }
   }
 
@@ -340,7 +354,7 @@ class AgentCliApp {
     console.log(chalk.cyan(`\n编辑配置库：${profilesPath}`));
     await this.editor.edit(profilesPath);
     await this.manager.getProfilesDocument();
-    console.log(chalk.green('✅ profiles.json 格式有效。'));
+    console.log(chalk.green('✅ profiles.json 的 JSON 格式有效；应用时会继续校验对应 profile。'));
   }
 
   async editNativeConfig(tool) {

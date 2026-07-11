@@ -39,6 +39,9 @@ test('applying an OpenCode profile updates JSONC without dropping comments and w
     name: 'Team Gateway',
     options: {
       baseURL: 'https://opencode.example.test/v1'
+    },
+    models: {
+      'gpt-5-codex': { name: 'gpt-5-codex' }
     }
   });
   assert.equal(config.model, 'team-gateway/gpt-5-codex');

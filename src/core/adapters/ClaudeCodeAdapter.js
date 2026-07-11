@@ -5,8 +5,7 @@ import { isObject, readJson, writePrivateJson } from '../private-file.js';
 const CLAUDE_ENV_KEYS = [
   'ANTHROPIC_BASE_URL',
   'ANTHROPIC_AUTH_TOKEN',
-  'ANTHROPIC_API_KEY',
-  'ANTHROPIC_MODEL'
+  'ANTHROPIC_API_KEY'
 ];
 
 class ClaudeCodeAdapter {
